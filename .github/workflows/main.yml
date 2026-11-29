@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_version:
-        description: "macOS version (for example: 15.7). Use 'latest' for the newest available installer"
+        description: "Major.minor version (for example: 13.7), or latest"
         required: false
         default: "latest"
 
@@ -15,60 +15,80 @@ jobs:
 
     steps:
       - name: Resolve available macOS installer
+        shell: bash
         run: |
           set -euo pipefail
+
+          REQUESTED="${{ inputs.macos_version }}"
+          [[ -z "$REQUESTED" ]] && REQUESTED="latest"
 
           LIST_OUTPUT=$(softwareupdate --list-full-installers 2>&1)
           echo "$LIST_OUTPUT"
 
-          REQUESTED="${{ inputs.macos_version }}"
+          VERSIONS=$(printf '%s\n' "$LIST_OUTPUT" |
+            sed -n 's/.*Version:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' |
+            sort -u -V)
 
-          if [[ -z "$REQUESTED" || "$REQUESTED" == "latest" ]]; then
-            VERSION=$(printf '%s\n' "$LIST_OUTPUT" \
-              | sed -n 's/^[[:space:]]*Version:[[:space:]]*\([^,[:space:]]*\).*/\1/p' \
-              | sort -V \
-              | tail -n 1)
+          if [[ -z "$VERSIONS" ]]; then
+            echo "Could not find any macOS full installers in Apple's catalog."
+            exit 1
+          fi
+
+          echo "Available versions:"
+          printf '  %s\n' $VERSIONS
+
+          if [[ "$REQUESTED" == "latest" ]]; then
+            VERSION=$(printf '%s\n' "$VERSIONS" | sort -V | tail -n 1)
           else
-            VERSION=$(printf '%s\n' "$LIST_OUTPUT" \
-              | sed -n 's/^[[:space:]]*Version:[[:space:]]*\([^,[:space:]]*\).*/\1/p' \
-              | grep -E "^${REQUESTED}(\.|$)" \
-              | sort -V \
-              | tail -n 1)
+            ESCAPED_REQUESTED=$(printf '%s' "$REQUESTED" | sed 's/\./\\./g')
+            VERSION=$(printf '%s\n' "$VERSIONS" |
+              grep -E "^${ESCAPED_REQUESTED}([.]|$)" |
+              sort -V |
+              tail -n 1)
           fi
 
           if [[ -z "$VERSION" ]]; then
-            echo "No matching full macOS installer is available from Apple's update catalog."
+            echo "No macOS installer matching '$REQUESTED' is available."
             exit 1
           fi
 
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Downloading macOS $VERSION"
+          echo "Selected macOS $VERSION"
 
       - name: Download macOS installer
+        shell: bash
         run: |
+          set -euo pipefail
           sudo softwareupdate \
             --fetch-full-installer \
             --full-installer-version "$VERSION"
 
       - name: Find installer
+        shell: bash
         run: |
-          INSTALLER=$(find /Applications \
-            -maxdepth 1 \
-            -name "Install macOS*.app" \
+          set -euo pipefail
+
+          INSTALLER=$(find /Applications -maxdepth 1 -type d \
+            -name 'Install macOS*.app' \
             -print -quit)
 
-          if [ -z "$INSTALLER" ]; then
-            echo "Installer not found!"
+          if [[ -z "$INSTALLER" ]]; then
+            echo "No downloaded installer app was found."
+            ls -la /Applications
             exit 1
           fi
 
           echo "INSTALLER=$INSTALLER" >> "$GITHUB_ENV"
+          echo "Found $INSTALLER"
 
       - name: Create disk image
+        shell: bash
         run: |
+          set -euo pipefail
+
           hdiutil create \
             -o "$RUNNER_TEMP/macOSInstaller" \
-            -size 18g \
+            -size 24g \
             -layout SPUD \
             -fs HFS+J \
             -volname Installer \
@@ -80,13 +100,18 @@ jobs:
             -mountpoint /Volumes/Installer
 
       - name: Create installer media
+        shell: bash
         run: |
+          set -euo pipefail
           sudo "$INSTALLER/Contents/Resources/createinstallmedia" \
             --volume /Volumes/Installer \
             --nointeraction
 
       - name: Convert to ISO
+        shell: bash
         run: |
+          set -euo pipefail
+
           hdiutil detach /Volumes/Installer
 
           hdiutil convert \
@@ -100,6 +125,7 @@ jobs:
       - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
-          name: macOS-Installer-ISO
+          name: macOS-${{ env.VERSION }}-ISO
           path: ${{ runner.temp }}/macOSInstaller.iso
+          if-no-files-found: error
           retention-days: 7
