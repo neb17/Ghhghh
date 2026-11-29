@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       macos_version:
-        description: "macOS version (example: 27.0)"
-        required: true
-        default: "15.7.4"
+        description: "macOS version (for example: 15.7). Use 'latest' for the newest available installer"
+        required: false
+        default: "latest"
 
 jobs:
   build:
@@ -14,16 +14,44 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Resolve available macOS installer
+        run: |
+          set -euo pipefail
+
+          LIST_OUTPUT=$(softwareupdate --list-full-installers 2>&1)
+          echo "$LIST_OUTPUT"
+
+          REQUESTED="${{ inputs.macos_version }}"
+
+          if [[ -z "$REQUESTED" || "$REQUESTED" == "latest" ]]; then
+            VERSION=$(printf '%s\n' "$LIST_OUTPUT" \
+              | sed -n 's/^[[:space:]]*Version:[[:space:]]*\([^,[:space:]]*\).*/\1/p' \
+              | sort -V \
+              | tail -n 1)
+          else
+            VERSION=$(printf '%s\n' "$LIST_OUTPUT" \
+              | sed -n 's/^[[:space:]]*Version:[[:space:]]*\([^,[:space:]]*\).*/\1/p' \
+              | grep -E "^${REQUESTED}(\.|$)" \
+              | sort -V \
+              | tail -n 1)
+          fi
+
+          if [[ -z "$VERSION" ]]; then
+            echo "No matching full macOS installer is available from Apple's update catalog."
+            exit 1
+          fi
+
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Downloading macOS $VERSION"
+
       - name: Download macOS installer
         run: |
-          VERSION="${{ inputs.macos_version }}"
           sudo softwareupdate \
             --fetch-full-installer \
             --full-installer-version "$VERSION"
 
       - name: Find installer
         run: |
-          ls -lah /Applications
           INSTALLER=$(find /Applications \
             -maxdepth 1 \
             -name "Install macOS*.app" \
@@ -67,7 +95,7 @@ jobs:
             -o "$RUNNER_TEMP/macOSInstaller.iso"
 
           mv "$RUNNER_TEMP/macOSInstaller.iso.cdr" \
-             "$RUNNER_TEMP/macOSInstaller.iso"
+            "$RUNNER_TEMP/macOSInstaller.iso"
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4
