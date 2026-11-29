@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_version:
-        description: "macOS version (example: 15.7.4)"
+        description: "macOS version (example: 27.0)"
         required: true
         default: "15.7.4"
 
