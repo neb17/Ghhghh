@@ -1,0 +1,77 @@
+name: Build macOS Installer ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_version:
+        description: "macOS version (example: 15.7.4)"
+        required: true
+        default: "15.7.4"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 360
+
+    steps:
+      - name: Download macOS installer
+        run: |
+          VERSION="${{ inputs.macos_version }}"
+          sudo softwareupdate \
+            --fetch-full-installer \
+            --full-installer-version "$VERSION"
+
+      - name: Find installer
+        run: |
+          ls -lah /Applications
+          INSTALLER=$(find /Applications \
+            -maxdepth 1 \
+            -name "Install macOS*.app" \
+            -print -quit)
+
+          if [ -z "$INSTALLER" ]; then
+            echo "Installer not found!"
+            exit 1
+          fi
+
+          echo "INSTALLER=$INSTALLER" >> "$GITHUB_ENV"
+
+      - name: Create disk image
+        run: |
+          hdiutil create \
+            -o "$RUNNER_TEMP/macOSInstaller" \
+            -size 18g \
+            -layout SPUD \
+            -fs HFS+J \
+            -volname Installer \
+            -type SPARSE
+
+          hdiutil attach \
+            "$RUNNER_TEMP/macOSInstaller.sparseimage" \
+            -noverify \
+            -mountpoint /Volumes/Installer
+
+      - name: Create installer media
+        run: |
+          sudo "$INSTALLER/Contents/Resources/createinstallmedia" \
+            --volume /Volumes/Installer \
+            --nointeraction
+
+      - name: Convert to ISO
+        run: |
+          hdiutil detach /Volumes/Installer
+
+          hdiutil convert \
+            "$RUNNER_TEMP/macOSInstaller.sparseimage" \
+            -format UDTO \
+            -o "$RUNNER_TEMP/macOSInstaller.iso"
+
+          mv "$RUNNER_TEMP/macOSInstaller.iso.cdr" \
+             "$RUNNER_TEMP/macOSInstaller.iso"
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-Installer-ISO
+          path: ${{ runner.temp }}/macOSInstaller.iso
+          retention-days: 7
